@@ -74,7 +74,7 @@ export default function CustomerAccount() {
     run(async () => { await api('/customers/' + c.id, { method: 'DELETE' }); nav('/customers'); });
   };
 
-  const reminder = `Assalam o Alaikum ${c.name}, this is a friendly reminder from ${shop?.name}. Your outstanding balance is ${fmt(d.balance)}. Please pay at your earliest convenience. Thank you.`;
+  const reminder = `السلام علیکم ${c.name}، یہ ${shop?.name} کی طرف سے ایک مہربان یاد دہانی ہے۔ آپ کا بقایا بیلنس ${fmt(d.balance)} ہے۔ براہِ کرم جلد از جلد ادائیگی فرما دیں۔ شکریہ۔`;
   const newestFirst = [...d.entries].reverse();
 
   return (
