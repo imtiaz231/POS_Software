@@ -1,11 +1,16 @@
 import { FormEvent, useCallback, useEffect, useState } from 'react';
 import { Link, useNavigate } from 'react-router-dom';
 import { api } from '../api';
+import { useAuth } from '../auth';
 import { Alert, fmt, fmtDate, Segmented, Stat } from '../ui';
+import { EditCustomerDialog } from '../components/EditDialogs';
+import { reminderText, smsLink, waLink } from '../components/reminder';
 import type { Customer } from '../types';
 
 export default function Customers() {
   const nav = useNavigate();
+  const { shop } = useAuth();
+  const [editing, setEditing] = useState<Customer | null>(null);
   const [rows, setRows] = useState<Customer[]>([]);
   const [sum, setSum] = useState({ outstanding: 0, due_customers: 0, customers: 0 });
   const [q, setQ] = useState('');
@@ -66,13 +71,21 @@ export default function Customers() {
                 <td data-label="Phone">{c.phone}</td>
                 <td data-label="Last activity">{fmtDate(c.last_activity)}</td>
                 <td data-label="Balance due" className={'r ' + (c.balance > 0 ? 'bad' : 'good')}><b>{c.balance > 0 ? fmt(c.balance) : 'Settled'}</b></td>
-                <td className="r"><Link className="btn sm" to={'/customers/' + c.id}>Open account</Link></td>
+                <td className="r">
+                  <div className="actions" style={{ justifyContent: 'flex-end' }}>
+                    {c.balance > 0 && <a className="btn ghost sm" href={waLink(c.phone, reminderText(c.name, shop?.name, c.balance))} target="_blank" rel="noreferrer">WhatsApp</a>}
+                    {c.balance > 0 && <a className="btn ghost sm" href={smsLink(c.phone, reminderText(c.name, shop?.name, c.balance))}>SMS</a>}
+                    <button className="btn ghost sm" onClick={() => setEditing(c)}>Edit</button>
+                    <Link className="btn sm" to={'/customers/' + c.id}>Open account</Link>
+                  </div>
+                </td>
               </tr>
             ))}
             {!rows.length && <tr><td colSpan={5} className="empty">{q || show === 'due' ? 'No customers match your search.' : 'No customers yet. Tap "+ New customer" to add the first one.'}</td></tr>}
           </tbody>
         </table>
       </div>
+      {editing && <EditCustomerDialog customer={editing} onClose={() => setEditing(null)} onSaved={() => { setEditing(null); load(); }} />}
     </>
   );
 }
