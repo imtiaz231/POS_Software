@@ -1,9 +1,11 @@
 import { FormEvent, useCallback, useEffect, useState } from 'react';
+import { Link } from 'react-router-dom';
 import { api } from '../api';
 import { Alert, Badge, fmt, fmtDate, kindLabel, Segmented, Stat } from '../ui';
 import { prepareImage } from '../imageUtil';
 import ItemsEditor, { cleanItems, emptyItem, Item, itemsTotal } from '../components/ItemsEditor';
 import { BillModal, describeFilter, ItemsList, ReportModal } from '../components/BillModal';
+import { EditPurchaseDialog } from '../components/EditDialogs';
 import type { Dealer, Kind, PurchaseBill } from '../types';
 
 const zero = { count: 0, total: 0, hardware: 0, electronic: 0 };
@@ -24,6 +26,8 @@ export default function Purchases() {
   const [photo, setPhoto] = useState<File | null>(null);
   const [preview, setPreview] = useState('');
   const [report, setReport] = useState(false);
+  const [editId, setEditId] = useState<number | null>(null);
+  const editing = rows.find((r) => r.id === editId) || null;
 
   const load = useCallback(async () => {
     const q = new URLSearchParams(); Object.entries(flt).forEach(([k, v]) => v && q.set(k, v));
@@ -118,15 +122,15 @@ export default function Purchases() {
         </div>
         <div className="table-wrap cards">
           <table className="responsive">
-            <thead><tr><th>Date</th><th>Bill no</th><th>Dealer</th><th>Items</th><th className="r">Total bill</th><th className="r">View</th></tr></thead>
+            <thead><tr><th>Date</th><th>Bill no</th><th>Dealer</th><th>Items</th><th className="r">Total bill</th><th className="r" /></tr></thead>
             <tbody>
               {rows.map((b) => (
                 <tr key={b.id}>
                   <td data-label="Date" className="nowrap">{fmtDate(b.bill_date)}</td><td data-label="Bill no" className="nowrap"><div className="cell-stack"><b>{b.bill_no}</b><div className="small"><Badge tone={b.has_image ? 'ok' : 'mute'}>{b.has_image ? 'Photo attached' : 'No photo'}</Badge></div></div></td>
-                  <td data-label="Dealer">{b.dealer_name}<div className="muted small">{b.dealer_company} <Badge tone={b.dealer_type === 'hardware' ? 'warn' : 'ok'}>{kindLabel(b.dealer_type)}</Badge></div></td>
+                  <td data-label="Dealer"><Link to={'/dealers/' + b.dealer_id}>{b.dealer_name}</Link><div className="muted small">{b.dealer_company} <Badge tone={b.dealer_type === 'hardware' ? 'warn' : 'ok'}>{kindLabel(b.dealer_type)}</Badge></div></td>
                   <td data-label="Items"><ItemsList items={b.items} /></td>
                   <td data-label="Total bill" className="r"><b>{fmt(b.total)}</b></td>
-                  <td data-label="Bill" className="r"><button className="btn ghost sm" onClick={() => setViewId(b.id)}>View</button></td>
+                  <td data-label="Bill" className="r nowrap"><button className="btn ghost sm" onClick={() => setViewId(b.id)}>View</button>{' '}<button className="btn ghost sm" onClick={() => setEditId(b.id)}>Edit</button></td>
                 </tr>
               ))}
               {!rows.length && <tr><td colSpan={6} className="empty">No purchase bills match these filters.</td></tr>}
@@ -136,7 +140,8 @@ export default function Purchases() {
         </div>
       </section>
 
-      {view && <BillModal type="purchase" bill={view} onClose={() => setViewId(null)} onChanged={load} />}
+      {view && <BillModal type="purchase" bill={view} onClose={() => setViewId(null)} onChanged={load} onEdit={() => { setViewId(null); setEditId(view.id); }} />}
+      {editing && <EditPurchaseDialog bill={editing} dealers={dealers} onClose={() => setEditId(null)} onSaved={() => { setEditId(null); load(); loadMeta(); }} />}
       {report && (
         <ReportModal
           title="Purchase Report" onClose={() => setReport(false)}
