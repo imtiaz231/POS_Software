@@ -1,9 +1,9 @@
 /* Service worker: lets the app install on a phone and open instantly.
    - App files (JS/CSS/icons) are cached.
    - Pages use "network first", so users always get the latest version when online.
-   - API calls and uploads are NEVER cached: business data is always live from the server.
+   - API calls and uploads are NEVER cached here: business data is kept by the app itself (IndexedDB), so it works offline.
    Bump VERSION to force every phone to refresh its cache. */
-const VERSION = 'v2';
+const VERSION = 'v4';
 const CACHE = 'shop-manager-' + VERSION;
 
 self.addEventListener('install', (e) => {
