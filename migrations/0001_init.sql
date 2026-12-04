@@ -142,3 +142,6 @@ INSERT OR IGNORE INTO settings(key,value) VALUES
   ('hbl_title',''),('hbl_account',''),
   ('jazzcash_title',''),('jazzcash_number',''),
   ('support_phone','');
+
+-- Photo storage used when no R2 bucket is connected
+CREATE TABLE IF NOT EXISTS files (key TEXT PRIMARY KEY, type TEXT NOT NULL, data TEXT NOT NULL);
