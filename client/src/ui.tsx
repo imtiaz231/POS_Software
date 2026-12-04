@@ -37,9 +37,10 @@ export const ACTION_LABEL: Record<string, string> = {
   register: 'Shop registered', login: 'Login', profile_update: 'Profile updated', password_change: 'Password changed', password_request: 'Password reset requested',
   payment_submitted: 'Payment submitted', payment_approved: 'Payment approved', payment_rejected: 'Payment rejected',
   dealer_add: 'Dealer added', dealer_edit: 'Dealer edited', dealer_delete: 'Dealer deleted',
-  purchase_add: 'Purchase bill added', purchase_image: 'Bill photo attached', sale_add: 'Sale bill added', access_granted: 'Access granted', access_revoked: 'Access revoked',
+  purchase_add: 'Purchase bill added', purchase_image: 'Bill photo attached', sale_add: 'Sale bill added', sale_image: 'Sale bill photo attached', access_granted: 'Access granted', access_revoked: 'Access revoked',
   shop_blocked: 'Shop blocked', shop_unblocked: 'Shop unblocked', password_reset: 'Password reset by admin',
   customer_add: 'Customer added', customer_edit: 'Customer edited', customer_delete: 'Customer deleted',
+  purchase_edit: 'Purchase bill corrected', sale_edit: 'Sale bill corrected', ledger_edit: 'Ledger entry corrected',
   credit_add: 'Credit given to customer', payment_add: 'Payment received from customer', entry_void: 'Ledger entry voided',
   maintenance_on: 'Maintenance ON', maintenance_off: 'Maintenance OFF',
 };
