@@ -77,7 +77,24 @@ account.post('/payments', async (c) => {
 
 /* ---------- Business router: /api (active subscription required) ---------- */
 export const biz = new Hono();
-biz.use('*', shopAuth, shopActive);
+// Offline sync: a request that was already processed (same Idempotency-Key) returns the saved answer instead of running twice.
+async function idem(c, next) {
+  const key = c.req.header('idempotency-key');
+  if (!key || c.req.method === 'GET' || key.length > 80) return next();
+  const db = c.get('db'), sid = c.get('shop').id;
+  let hit = null;
+  try { hit = await db.get('SELECT status, body FROM idempotency WHERE shop_id=? AND key=?', sid, key); } catch { /* table missing: work without it */ }
+  if (hit) return new Response(hit.body, { status: hit.status, headers: { 'Content-Type': 'application/json', 'Idempotent-Replay': 'true' } });
+  await next();
+  if (c.res.status >= 200 && c.res.status < 300) {
+    try {
+      const text = await c.res.clone().text();
+      await db.run('INSERT OR IGNORE INTO idempotency(shop_id,key,status,body,created_at) VALUES(?,?,?,?,?)', sid, key, c.res.status, text, Date.now());
+      if (Math.random() < 0.02) await db.run('DELETE FROM idempotency WHERE created_at < ?', Date.now() - 14 * 864e5);
+    } catch { /* not saved: the request itself already succeeded */ }
+  }
+}
+biz.use('*', shopAuth, shopActive, idem);
 
 const DATE = /^\d{4}-\d{2}-\d{2}$/;
 const TYPES = ['hardware', 'electronic'];
@@ -109,6 +126,19 @@ function dateFilter(q, col, where, params) {
   if (DATE.test(q.from || '')) { where.push(`${col}>=?`); params.push(q.from); }
   if (DATE.test(q.to || '')) { where.push(`${col}<=?`); params.push(q.to); }
 }
+
+
+/* Edits change rows in place (the old version is gone, only the corrected one remains).
+   Each edit is also noted in row_updates so phones that already have an older copy re-download that row. */
+const touch = (db, sid, kind, id) => db.stmt(
+  'INSERT INTO row_updates(shop_id,kind,row_id,updated_at) VALUES(?,?,?,?) ON CONFLICT(shop_id,kind,row_id) DO UPDATE SET updated_at=excluded.updated_at',
+  sid, kind, id, Date.now());
+async function runEdit(db, sid, stmts, touches) {
+  try { await db.batch([...stmts, ...touches.map(([k, id]) => touch(db, sid, k, id))]); }
+  catch (e) { if (!/no such table/i.test(String(e.message))) throw e; await db.batch(stmts); }   // row_updates not created yet: still save the edit
+}
+const okDate = (v, c) => v === undefined || v === '' || v === null ? null : (DATE.test(String(v)) && String(v) <= today(c) ? String(v) : false);
+const DATE_ERR = 'Enter a valid date (it cannot be in the future)';
 
 /* ----- Dealers ----- */
 biz.get('/dealers', async (c) => c.json(await c.get('db').all(`SELECT d.*, COUNT(b.id) bills, COALESCE(SUM(b.total),0) total
@@ -205,6 +235,25 @@ biz.post('/purchases', async (c) => {
   return c.json({ ...out, bill_date: date, total, has_image: !!photo });
 });
 
+
+// Correct a purchase bill: dealer, items and date can be changed. The bill number stays the same.
+biz.put('/purchases/:id', async (c) => {
+  const db = c.get('db'), shop = c.get('shop'), body = await jsonBody(c);
+  const bill = await db.get('SELECT * FROM purchase_bills WHERE id=? AND shop_id=?', c.req.param('id'), shop.id);
+  if (!bill) return c.json({ error: 'Bill not found' }, 404);
+  const its = parseItems(body.items);
+  if (!its) return c.json({ error: 'Enter a valid name, quantity and price for every item' }, 400);
+  const dealer = await db.get('SELECT * FROM dealers WHERE id=? AND shop_id=?', Number(body.dealer_id), shop.id);
+  if (!dealer) return c.json({ error: 'Select a dealer' }, 400);
+  const date = okDate(body.bill_date, c);
+  if (date === false) return c.json({ error: DATE_ERR }, 400);
+  const total = sumItems(its);
+  await runEdit(db, shop.id, [db.stmt('UPDATE purchase_bills SET dealer_id=?, items=?, total=?, bill_date=? WHERE id=?',
+    dealer.id, JSON.stringify(its), total, date || bill.bill_date, bill.id)], [['purchase', bill.id]]);
+  await log(db, shop.id, 'shop', 'purchase_edit', `${bill.bill_no} | ${dealer.name} | Rs ${bill.total} -> Rs ${total}`);
+  return c.json({ ok: true, total });
+});
+
 // Attach a photo to an existing purchase bill, or replace the current one
 biz.post('/purchases/:id/image', async (c) => {
   const db = c.get('db'), shop = c.get('shop');
@@ -229,6 +278,16 @@ biz.get('/purchases/:id/image', async (c) => {
   return sendImage(c, 'bills/', bill.bill_image, 'private, max-age=3600');
 });
 
+
+/* Sale-bill photos live in their own table (sale_photos) so the existing database needs no change to existing tables. */
+let photosOk = false;
+async function salePhotosReady(db) {
+  if (photosOk) return true;
+  try { await db.get('SELECT 1 x FROM sale_photos LIMIT 1'); photosOk = true; } catch { /* not created yet */ }
+  return photosOk;
+}
+const HAS_PHOTO = 'EXISTS(SELECT 1 FROM sale_photos p WHERE p.sale_id=sale_bills.id) AS has_image';
+
 /* ----- Sales ----- */
 biz.get('/sales/next', async (c) =>
   c.json({ bill_no: billNo('SB', await nextSeq(c.get('db'), 'sale_bills', c.get('shop').id)), date: today(c) }));
@@ -239,7 +298,8 @@ biz.get('/sales', async (c) => {
   dateFilter(q, 'bill_date', where, params);
   if (TYPES.includes(q.category)) { where.push('category=?'); params.push(q.category); }
   const W = where.join(' AND ');
-  const rows = await db.all(`SELECT * FROM sale_bills WHERE ${W} ORDER BY seq DESC LIMIT 1000`, ...params);
+  const ph = (await salePhotosReady(db)) ? HAS_PHOTO : '0 AS has_image';
+  const rows = (await db.all(`SELECT sale_bills.*, ${ph} FROM sale_bills WHERE ${W} ORDER BY seq DESC LIMIT 1000`, ...params)).map((x) => ({ ...x, has_image: !!x.has_image }));
   const totals = await db.get(`SELECT COUNT(*) count, COALESCE(SUM(total),0) total, COALESCE(SUM(profit),0) profit,
     COALESCE(SUM(CASE WHEN category='hardware' THEN total END),0) hardware,
     COALESCE(SUM(CASE WHEN category='electronic' THEN total END),0) electronic
@@ -247,22 +307,88 @@ biz.get('/sales', async (c) => {
   return c.json({ rows: withItems(rows), totals });
 });
 
+// Creates a sale bill. Accepts JSON, or multipart/form-data with an optional "bill_image" photo of the written/printed bill.
 biz.post('/sales', async (c) => {
+  const db = c.get('db'), shop = c.get('shop');
+  const { fields: body, file } = await readBody(c, 'bill_image');
+  let raw = body.items;
+  if (typeof raw === 'string') { try { raw = JSON.parse(raw); } catch { raw = null; } }       // multipart sends items as text
+  const its = parseItems(raw);
+  if (!its) return c.json({ error: 'Enter a valid name, quantity and price for every item' }, 400);
+  if (!TYPES.includes(body.category)) return c.json({ error: 'Select Hardware or Electronic' }, 400);
+  const profit = body.profit === '' || body.profit == null ? 0 : Number(body.profit);
+  if (!Number.isFinite(profit)) return c.json({ error: 'Enter profit as a valid number' }, 400);
+  let img = null;
+  if (file) {
+    if (!(await salePhotosReady(db))) return c.json({ error: 'Bill photos need the database upgrade (migrations/0004_sale_photos.sql). Please run it first.' }, 400);
+    img = await checkImage(file, 8 * MB, 'The bill photo is not a valid image (use PNG, JPG or WEBP)');
+    if (img.error) return c.json({ error: img.error }, 400);
+  }
+  const total = sumItems(its), date = today(c);
+  const photo = img ? await saveImage(c, 'bills/', img) : null;
+  let out;
+  try {
+    out = await retrySeq(async () => {
+      const seq = await nextSeq(db, 'sale_bills', shop.id), no = billNo('SB', seq);
+      const { id } = await db.run('INSERT INTO sale_bills(shop_id,seq,bill_no,bill_date,category,items,total,profit,created_at) VALUES(?,?,?,?,?,?,?,?,?)',
+        shop.id, seq, no, date, body.category, JSON.stringify(its), total, profit, new Date().toISOString());
+      return { id, seq, bill_no: no };
+    });
+    if (photo) await db.run('INSERT OR REPLACE INTO sale_photos(sale_id,shop_id,name) VALUES(?,?,?)', out.id, shop.id, photo);
+  } catch (e) { await rmImage(c, 'bills/', photo); if (!out) throw e; }
+  await log(db, shop.id, 'shop', 'sale_add', `${out.bill_no} | ${body.category} | Rs ${total} | profit ${profit}${photo ? ' | bill photo attached' : ''}`);
+  return c.json({ ...out, bill_date: date, total, profit, has_image: !!photo && !!(await db.get('SELECT 1 x FROM sale_photos WHERE sale_id=?', out.id)) });
+});
+
+// Attach a photo to an existing sale bill, or replace the current one
+biz.post('/sales/:id/image', async (c) => {
+  const db = c.get('db'), shop = c.get('shop');
+  const sale = await db.get('SELECT id, bill_no FROM sale_bills WHERE id=? AND shop_id=?', c.req.param('id'), shop.id);
+  if (!sale) return c.json({ error: 'Bill not found' }, 404);
+  if (!(await salePhotosReady(db))) return c.json({ error: 'Bill photos need the database upgrade (migrations/0004_sale_photos.sql). Please run it first.' }, 400);
+  const { file } = await readBody(c, 'bill_image');
+  const bad = 'Choose a valid image (PNG, JPG or WEBP)';
+  if (!file) return c.json({ error: bad }, 400);
+  const img = await checkImage(file, 8 * MB, bad);
+  if (img.error) return c.json({ error: img.error }, 400);
+  const old = await db.get('SELECT name FROM sale_photos WHERE sale_id=?', sale.id);
+  const name = await saveImage(c, 'bills/', img);
+  await runEdit(db, shop.id, [db.stmt('INSERT OR REPLACE INTO sale_photos(sale_id,shop_id,name) VALUES(?,?,?)', sale.id, shop.id, name)], [['sale', sale.id]]);
+  if (old) await rmImage(c, 'bills/', old.name);
+  await log(db, shop.id, 'shop', 'sale_image', `${sale.bill_no}${old ? ' (replaced)' : ''}`);
+  return c.json({ ok: true, has_image: true });
+});
+
+// Sale bill photos are private: only the shop that owns the bill can download them
+biz.get('/sales/:id/image', async (c) => {
+  const db = c.get('db');
+  let row = null;
+  try { row = await db.get('SELECT p.name FROM sale_photos p JOIN sale_bills s ON s.id=p.sale_id WHERE p.sale_id=? AND s.shop_id=?', c.req.param('id'), c.get('shop').id); } catch { /* no table yet */ }
+  if (!row) return c.json({ error: 'No photo is attached to this bill' }, 404);
+  return sendImage(c, 'bills/', row.name, 'private, max-age=3600');
+});
+
+
+// Correct a sale bill: category, items, profit and date can be changed.
+biz.put('/sales/:id', async (c) => {
   const db = c.get('db'), shop = c.get('shop'), body = await jsonBody(c);
+  const sale = await db.get('SELECT * FROM sale_bills WHERE id=? AND shop_id=?', c.req.param('id'), shop.id);
+  if (!sale) return c.json({ error: 'Bill not found' }, 404);
+  if (sale.voided) return c.json({ error: 'This bill was cancelled and cannot be edited' }, 400);
+  if (await db.get('SELECT 1 x FROM ledger_entries WHERE sale_bill_id=? AND shop_id=?', sale.id, shop.id))
+    return c.json({ error: "This sale was recorded from a customer's credit. Edit it from that customer's account." }, 400);
   const its = parseItems(body.items);
   if (!its) return c.json({ error: 'Enter a valid name, quantity and price for every item' }, 400);
   if (!TYPES.includes(body.category)) return c.json({ error: 'Select Hardware or Electronic' }, 400);
   const profit = body.profit === '' || body.profit == null ? 0 : Number(body.profit);
   if (!Number.isFinite(profit)) return c.json({ error: 'Enter profit as a valid number' }, 400);
-  const total = sumItems(its), date = today(c);
-  const out = await retrySeq(async () => {
-    const seq = await nextSeq(db, 'sale_bills', shop.id), no = billNo('SB', seq);
-    const { id } = await db.run('INSERT INTO sale_bills(shop_id,seq,bill_no,bill_date,category,items,total,profit,created_at) VALUES(?,?,?,?,?,?,?,?,?)',
-      shop.id, seq, no, date, body.category, JSON.stringify(its), total, profit, new Date().toISOString());
-    return { id, seq, bill_no: no };
-  });
-  await log(db, shop.id, 'shop', 'sale_add', `${out.bill_no} | ${body.category} | Rs ${total} | profit ${profit}`);
-  return c.json({ ...out, bill_date: date, total, profit });
+  const date = okDate(body.bill_date, c);
+  if (date === false) return c.json({ error: DATE_ERR }, 400);
+  const total = sumItems(its);
+  await runEdit(db, shop.id, [db.stmt('UPDATE sale_bills SET category=?, items=?, total=?, profit=?, bill_date=? WHERE id=?',
+    body.category, JSON.stringify(its), total, profit, date || sale.bill_date, sale.id)], [['sale', sale.id]]);
+  await log(db, shop.id, 'shop', 'sale_edit', `${sale.bill_no} | Rs ${sale.total} -> Rs ${total} | profit ${sale.profit} -> ${profit}`);
+  return c.json({ ok: true, total, profit });
 });
 
 /* ----- Customers and credit ledger (udhaar / khata) ----- */
@@ -353,7 +479,7 @@ biz.get('/customers/:id', async (c) => {
   const db = c.get('db'), shop = c.get('shop');
   const cu = await findCustomer(c);
   if (!cu) return c.json({ error: 'Customer not found' }, 404);
-  const entries = await db.all(`SELECT e.*, s.bill_no sale_bill_no FROM ledger_entries e
+  const entries = await db.all(`SELECT e.*, s.bill_no sale_bill_no, s.category sale_category, s.profit sale_profit FROM ledger_entries e
     LEFT JOIN sale_bills s ON s.id=e.sale_bill_id WHERE e.customer_id=? AND e.shop_id=? ORDER BY e.id`, cu.id, shop.id);
   let run = 0, credit = 0, paid = 0;
   const out = entries.map((e) => {
@@ -444,6 +570,44 @@ biz.post('/customers/:id/payment', async (c) => {
   return c.json({ ...e, balance: r2(bal - amount) });
 });
 
+
+// Correct a ledger entry. Credit: items / note / date (and category / profit of its linked sale). Payment: amount / note / date.
+biz.put('/ledger/:id', async (c) => {
+  const db = c.get('db'), shop = c.get('shop'), body = await jsonBody(c);
+  const e = await db.get('SELECT * FROM ledger_entries WHERE id=? AND shop_id=?', c.req.param('id'), shop.id);
+  if (!e) return c.json({ error: 'Entry not found' }, 404);
+  if (e.voided) return c.json({ error: 'This entry is voided and cannot be edited' }, 400);
+  const date = okDate(body.entry_date, c);
+  if (date === false) return c.json({ error: DATE_ERR }, 400);
+  const note = String(body.note || '').trim().slice(0, 200);
+  const bal = await balanceOf(db, shop.id, e.customer_id);
+  const stmts = [], touches = [['ledger', e.id]];
+  let amount, items = null, saleNote = '';
+  if (e.type === 'credit') {
+    const its = parseItems(body.items);
+    if (!its) return c.json({ error: 'Enter a valid name, quantity and price for every item' }, 400);
+    amount = sumItems(its); items = JSON.stringify(its);
+    if (bal - e.amount + amount < -EPS) return c.json({ error: 'The payments already received are more than this smaller credit. Edit or void the related payment first.' }, 400);
+    if (e.sale_bill_id) {
+      const sale = await db.get('SELECT * FROM sale_bills WHERE id=? AND shop_id=?', e.sale_bill_id, shop.id);
+      const cat = body.category === undefined ? sale.category : body.category;
+      if (!TYPES.includes(cat)) return c.json({ error: 'Select Hardware or Electronic' }, 400);
+      const profit = body.profit === undefined || body.profit === '' ? sale.profit : Number(body.profit);
+      if (!Number.isFinite(profit)) return c.json({ error: 'Enter profit as a valid number' }, 400);
+      stmts.push(db.stmt('UPDATE sale_bills SET category=?, items=?, total=?, profit=?, bill_date=? WHERE id=?', cat, items, amount, profit, date || sale.bill_date, sale.id));
+      touches.push(['sale', sale.id]); saleNote = ' (sale bill updated too)';
+    }
+  } else {
+    amount = r2(body.amount);
+    if (!(amount > 0)) return c.json({ error: 'Enter a payment amount greater than zero' }, 400);
+    if (amount > bal + e.amount + EPS) return c.json({ error: `This payment (Rs ${amount}) is more than the balance due (Rs ${r2(bal + e.amount)})` }, 400);
+  }
+  stmts.unshift(db.stmt('UPDATE ledger_entries SET amount=?, items=?, note=?, entry_date=? WHERE id=?', amount, e.type === 'credit' ? items : null, note, date || e.entry_date, e.id));
+  await runEdit(db, shop.id, stmts, touches);
+  await log(db, shop.id, 'shop', 'ledger_edit', `${e.ref_no} | Rs ${e.amount} -> Rs ${amount}${saleNote}`);
+  return c.json({ ok: true, balance: await balanceOf(db, shop.id, e.customer_id) });
+});
+
 // Entries are never deleted. A mistake is voided with a reason and stays visible in the statement.
 biz.post('/ledger/:id/void', async (c) => {
   const db = c.get('db'), shop = c.get('shop'), body = await jsonBody(c);
@@ -490,3 +654,34 @@ biz.get('/reports/daily', async (c) => {
 
 biz.get('/activity', async (c) =>
   c.json(await c.get('db').all('SELECT id,action,details,created_at FROM activity_logs WHERE shop_id=? ORDER BY id DESC LIMIT 300', c.get('shop').id)));
+
+/* ----- Offline sync: the phone keeps a local copy of this data. Dealers and customers are small, so they are sent in full;
+   bills and ledger entries are sent only when newer than what the phone already has. ----- */
+biz.get('/sync/pull', async (c) => {
+  const db = c.get('db'), sid = c.get('shop').id, q = c.req.query(), LIM = 2000;
+  const after = (k) => Math.max(0, Math.floor(Number(q[k])) || 0);
+  const updatedAfter = after('updated_after');
+  const dealers = await db.all('SELECT id,type,name,company,phone,created_at FROM dealers WHERE shop_id=?', sid);
+  const customers = await db.all('SELECT id,name,phone,address,created_at FROM customers WHERE shop_id=?', sid);
+  // rows edited after the phone's last sync (older ids that the "newer than" rule would miss)
+  const edited = { purchase: [], sale: [], ledger: [] };
+  if (updatedAfter) {
+    try { for (const r of await db.all('SELECT kind,row_id FROM row_updates WHERE shop_id=? AND updated_at>?', sid, updatedAfter)) edited[r.kind]?.push(r.row_id); } catch { /* table not created yet */ }
+  }
+  const ids = (k) => JSON.stringify(edited[k].slice(0, 5000));
+  const P = 'id,seq,bill_no,dealer_id,bill_date,items,total,bill_image IS NOT NULL AS has_image,created_at';
+  const S = 'id,seq,bill_no,bill_date,category,items,total,profit,voided,created_at, ' + ((await salePhotosReady(db)) ? HAS_PHOTO : '0 AS has_image');
+  const L = 'id,customer_id,type,seq,ref_no,entry_date,items,note,amount,sale_bill_id,voided,void_reason,created_at';
+  const rows = async (cols, table, afterKey, kind) => [
+    ...(await db.all(`SELECT ${cols} FROM ${table} WHERE shop_id=? AND id>? ORDER BY id LIMIT ?`, sid, after(afterKey), LIM)),
+    ...(edited[kind].length ? await db.all(`SELECT ${cols} FROM ${table} WHERE shop_id=? AND id<=? AND id IN (SELECT value FROM json_each(?))`, sid, after(afterKey), ids(kind)) : []),
+  ];
+  const purchases = (await rows(P, 'purchase_bills', 'purchases_after', 'purchase')).map((x) => ({ ...x, items: JSON.parse(x.items), has_image: !!x.has_image }));
+  const sales = (await rows(S, 'sale_bills', 'sales_after', 'sale')).map((x) => ({ ...x, items: JSON.parse(x.items), has_image: !!x.has_image }));
+  const ledger = (await rows(L, 'ledger_entries', 'ledger_after', 'ledger')).map((x) => ({ ...x, items: x.items ? JSON.parse(x.items) : null }));
+  // older rows can be voided later, so the (few) voided ids are always sent
+  const voided_sales = (await db.all('SELECT id FROM sale_bills WHERE shop_id=? AND voided=1', sid)).map((x) => x.id);
+  const voided_ledger = await db.all('SELECT id,void_reason FROM ledger_entries WHERE shop_id=? AND voided=1', sid);
+  return c.json({ dealers, customers, purchases, sales, ledger, voided_sales, voided_ledger, server_time: Date.now(),
+    more: purchases.length >= LIM || sales.length >= LIM || ledger.length >= LIM });
+});
