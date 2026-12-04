@@ -8,6 +8,7 @@ import Dashboard from './pages/Dashboard';
 import Purchases from './pages/Purchases';
 import Sales from './pages/Sales';
 import Dealers from './pages/Dealers';
+import DealerAccount from './pages/DealerAccount';
 import Customers from './pages/Customers';
 import CustomerAccount from './pages/CustomerAccount';
 import ActivityPage from './pages/Activity';
@@ -58,6 +59,7 @@ export default function App() {
         {shop.access && <Route path="/purchases" element={<Purchases />} />}
         {shop.access && <Route path="/sales" element={<Sales />} />}
         {shop.access && <Route path="/dealers" element={<Dealers />} />}
+        {shop.access && <Route path="/dealers/:id" element={<DealerAccount />} />}
         {shop.access && <Route path="/customers" element={<Customers />} />}
         {shop.access && <Route path="/customers/:id" element={<CustomerAccount />} />}
         {shop.access && <Route path="/activity" element={<ActivityPage />} />}
