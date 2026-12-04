@@ -1,8 +1,10 @@
 import { FormEvent, useCallback, useEffect, useState } from 'react';
 import { api } from '../api';
 import { Alert, Badge, fmt, fmtDate, kindLabel, Segmented, Stat } from '../ui';
+import { prepareImage } from '../imageUtil';
 import ItemsEditor, { cleanItems, emptyItem, Item, itemsTotal } from '../components/ItemsEditor';
 import { BillModal, describeFilter, ItemsList, ReportModal } from '../components/BillModal';
+import { EditSaleDialog } from '../components/EditDialogs';
 import type { Kind, SaleBill } from '../types';
 
 const zero = { count: 0, total: 0, profit: 0, hardware: 0, electronic: 0 };
@@ -16,8 +18,13 @@ export default function Sales() {
   const [items, setItems] = useState<Item[]>([emptyItem()]);
   const [profit, setProfit] = useState('');
   const [err, setErr] = useState(''); const [ok, setOk] = useState(''); const [busy, setBusy] = useState(false);
-  const [view, setView] = useState<SaleBill | null>(null);
+  const [viewId, setViewId] = useState<number | null>(null);
+  const [editId, setEditId] = useState<number | null>(null);
   const [report, setReport] = useState(false);
+  const [photo, setPhoto] = useState<File | null>(null);
+  const [preview, setPreview] = useState('');
+  const view = rows.find((r) => r.id === viewId) || null;      // always the latest copy of the bill
+  const editing = rows.find((r) => r.id === editId) || null;
 
   const load = useCallback(async () => {
     const q = new URLSearchParams(); Object.entries(flt).forEach(([k, v]) => v && q.set(k, v));
@@ -27,12 +34,29 @@ export default function Sales() {
   useEffect(() => { load(); }, [load]);
   useEffect(() => { loadNext(); }, [loadNext]);
 
+  useEffect(() => {
+    if (!photo) { setPreview(''); return; }
+    const u = URL.createObjectURL(photo); setPreview(u);
+    return () => URL.revokeObjectURL(u);
+  }, [photo]);
+  const pickPhoto = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const f = e.target.files?.[0]; e.target.value = '';
+    if (!f) return;
+    if (!f.type.startsWith('image/')) { setErr('Please choose a photo (image file) of the bill.'); return; }
+    setErr(''); setPhoto(await prepareImage(f));
+  };
+
   const submit = async (e: FormEvent) => {
     e.preventDefault(); setErr(''); setOk(''); setBusy(true);
     try {
-      const r = await api('/sales', { body: { category, items: cleanItems(items), profit: profit === '' ? 0 : Number(profit) } });
-      setOk(`Bill ${r.bill_no} saved (${fmt(r.total)}, profit ${fmt(r.profit)})`);
-      setItems([emptyItem()]); setProfit(''); loadNext(); load();
+      let r;
+      if (photo) {
+        const fd = new FormData();
+        fd.set('category', category); fd.set('items', JSON.stringify(cleanItems(items))); fd.set('profit', profit === '' ? '0' : profit); fd.set('bill_image', photo);
+        r = await api('/sales', { form: fd });
+      } else r = await api('/sales', { body: { category, items: cleanItems(items), profit: profit === '' ? 0 : Number(profit) } });
+      setOk(`Bill ${r.bill_no} saved (${fmt(r.total)}, profit ${fmt(r.profit)})${r.has_image ? ' with the bill photo' : ''}`);
+      setItems([emptyItem()]); setProfit(''); setPhoto(null); loadNext(); load();
     } catch (e: any) { setErr(e.message); } finally { setBusy(false); }
   };
 
@@ -46,6 +70,15 @@ export default function Sales() {
         <Segmented value={category} onChange={setCategory} options={[{ v: 'hardware', l: 'Hardware' }, { v: 'electronic', l: 'Electronic' }]} />
         <ItemsEditor items={items} onChange={setItems} />
         <label>Profit on this bill (Rs)<input type="number" step="any" placeholder="0" value={profit} onChange={(e) => setProfit(e.target.value)} /></label>
+        <div className="photo-pick">
+          <label>Photo of the bill (optional)</label>
+          <div className="actions">
+            <label className="btn ghost sm file-btn">Take or choose photo<input type="file" accept="image/*" hidden onChange={pickPhoto} /></label>
+            {photo && <button type="button" className="btn ghost sm danger" onClick={() => setPhoto(null)}>Remove photo</button>}
+          </div>
+          {photo && <span className="muted small">{photo.name} ({(photo.size / 1048576).toFixed(1)} MB)</span>}
+          {preview && <img className="photo-preview" src={preview} alt="Preview of the bill photo" />}
+        </div>
         <button className="btn" disabled={busy || itemsTotal(items) <= 0}>{busy ? 'Saving...' : 'Save sale bill'}</button>
       </form>
 
@@ -64,15 +97,15 @@ export default function Sales() {
         </div>
         <div className="table-wrap cards">
           <table className="responsive">
-            <thead><tr><th>Date</th><th>Bill no</th><th>Category</th><th>Items</th><th className="r">Total</th><th className="r">Profit</th><th className="r">View</th></tr></thead>
+            <thead><tr><th>Date</th><th>Bill no</th><th>Category</th><th>Items</th><th className="r">Total</th><th className="r">Profit</th><th className="r" /></tr></thead>
             <tbody>
               {rows.map((b) => (
                 <tr key={b.id}>
-                  <td data-label="Date" className="nowrap">{fmtDate(b.bill_date)}</td><td data-label="Bill no" className="nowrap"><b>{b.bill_no}</b></td>
+                  <td data-label="Date" className="nowrap">{fmtDate(b.bill_date)}</td><td data-label="Bill no" className="nowrap"><div className="cell-stack"><b>{b.bill_no}</b><div className="small"><Badge tone={b.has_image ? 'ok' : 'mute'}>{b.has_image ? 'Photo attached' : 'No photo'}</Badge></div></div></td>
                   <td data-label="Category"><Badge tone={b.category === 'hardware' ? 'warn' : 'ok'}>{kindLabel(b.category)}</Badge></td>
                   <td data-label="Items"><ItemsList items={b.items} /></td>
                   <td data-label="Total" className="r"><b>{fmt(b.total)}</b></td><td data-label="Profit" className="r good">{fmt(b.profit)}</td>
-                  <td data-label="Invoice" className="r"><button className="btn ghost sm" onClick={() => setView(b)}>View</button></td>
+                  <td data-label="Invoice" className="r nowrap"><button className="btn ghost sm" onClick={() => setViewId(b.id)}>View</button>{' '}<button className="btn ghost sm" onClick={() => setEditId(b.id)}>Edit</button></td>
                 </tr>
               ))}
               {!rows.length && <tr><td colSpan={7} className="empty">No sale bills match these filters.</td></tr>}
@@ -82,7 +115,8 @@ export default function Sales() {
         </div>
       </section>
 
-      {view && <BillModal type="sale" bill={view} onClose={() => setView(null)} />}
+      {view && <BillModal type="sale" bill={view} onClose={() => setViewId(null)} onChanged={load} onEdit={() => { setViewId(null); setEditId(view.id); }} />}
+      {editing && <EditSaleDialog bill={editing} onClose={() => setEditId(null)} onSaved={() => { setEditId(null); load(); }} />}
       {report && (
         <ReportModal
           title="Sales Report" onClose={() => setReport(false)}
