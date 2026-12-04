@@ -1,4 +1,5 @@
 import { FormEvent, useCallback, useEffect, useState } from 'react';
+import { Link } from 'react-router-dom';
 import { api } from '../api';
 import { Alert, Badge, fmt, kindLabel, Segmented } from '../ui';
 import type { Dealer, Kind } from '../types';
@@ -48,10 +49,11 @@ export default function Dealers() {
           <tbody>
             {rows.map((d) => (
               <tr key={d.id}>
-                <td data-label="Dealer">{d.name}</td><td data-label="Company">{d.company}</td><td data-label="Phone">{d.phone}</td>
+                <td data-label="Dealer"><Link to={'/dealers/' + d.id}><b>{d.name}</b></Link></td><td data-label="Company">{d.company}</td><td data-label="Phone">{d.phone}</td>
                 <td data-label="Type"><Badge tone={d.type === 'hardware' ? 'warn' : 'ok'}>{kindLabel(d.type)}</Badge></td>
                 <td data-label="Bills" className="r">{d.bills}</td><td data-label="Total purchased" className="r">{fmt(d.total)}</td>
                 <td className="r nowrap">
+                  <Link className="btn sm" to={'/dealers/' + d.id}>History &amp; bills</Link>{' '}
                   <button className="btn ghost sm" onClick={() => { setEditing(d.id); setF({ type: d.type, name: d.name, company: d.company, phone: d.phone }); window.scrollTo(0, 0); }}>Edit</button>{' '}
                   <button className="btn ghost sm danger" onClick={() => del(d)}>Delete</button>
                 </td>
