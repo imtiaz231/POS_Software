@@ -3,3 +3,6 @@ client/dist/
 .wrangler/
 .dev.vars
 *.log
+# Real shop data copies - never upload these to GitHub
+live-backup.sql
+backup-*.sql
