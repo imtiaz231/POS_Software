@@ -47,14 +47,15 @@ export const ItemsList = ({ items }: { items: BillItem[] }) => (
 );
 
 /* ---------- Photo of the supplier's paper bill (private, loaded with the login token) ---------- */
-function PurchasePhoto({ bill, printIt, onChanged }: { bill: PurchaseBill; printIt: boolean; onChanged?: () => void }) {
+function BillPhoto({ bill, kind, printIt, onChanged }: { bill: { id: number; bill_no: string; has_image?: boolean }; kind: 'sale' | 'purchase'; printIt: boolean; onChanged?: () => void }) {
+  const base = kind === 'sale' ? '/sales/' : '/purchases/';
   const [url, setUrl] = useState<string | null>(null);
   const [version, setVersion] = useState(0);
   const [err, setErr] = useState(''); const [busy, setBusy] = useState(false);
   useEffect(() => {
     if (!bill.has_image) { setUrl(null); return; }
     let alive = true, obj = '';
-    apiBlob(`/purchases/${bill.id}/image`).then((b) => { if (alive) { obj = URL.createObjectURL(b); setUrl(obj); } }).catch((e) => alive && setErr(e.message));
+    apiBlob(`${base}${bill.id}/image`).then((b) => { if (alive) { obj = URL.createObjectURL(b); setUrl(obj); } }).catch((e) => alive && setErr(e.message));
     return () => { alive = false; if (obj) URL.revokeObjectURL(obj); };
   }, [bill.id, bill.has_image, version]);
 
@@ -64,14 +65,14 @@ function PurchasePhoto({ bill, printIt, onChanged }: { bill: PurchaseBill; print
     setErr(''); setBusy(true);
     try {
       const fd = new FormData(); fd.set('bill_image', await prepareImage(f));
-      await api(`/purchases/${bill.id}/image`, { form: fd });
+      await api(`${base}${bill.id}/image`, { form: fd });
       setVersion((v) => v + 1); onChanged?.();
     } catch (e: any) { setErr(e.message); } finally { setBusy(false); }
   };
   return (
     <div className={'photo-block' + (printIt && bill.has_image ? '' : ' no-print')}>
       <div className="photo-head no-print">
-        <b>Supplier bill photo</b>
+        <b>{kind === 'sale' ? 'Bill photo' : 'Supplier bill photo'}</b>
         <label className={'btn ghost sm file-btn' + (busy ? ' disabled' : '')}>
           {busy ? 'Uploading...' : bill.has_image ? 'Replace photo' : 'Attach photo'}
           <input type="file" accept="image/*" hidden disabled={busy} onChange={upload} />
@@ -79,14 +80,14 @@ function PurchasePhoto({ bill, printIt, onChanged }: { bill: PurchaseBill; print
       </div>
       {err && <div className="alert bad no-print">{err}</div>}
       {bill.has_image
-        ? (url ? <a href={url} target="_blank" rel="noreferrer" title="Open full size"><img className="bill-photo" src={url} alt={`Supplier bill for ${bill.bill_no}`} /></a> : !err && <p className="muted no-print">Loading photo...</p>)
+        ? (url ? <a href={url} target="_blank" rel="noreferrer" title="Open full size"><img className="bill-photo" src={url} alt={`Bill photo for ${bill.bill_no}`} /></a> : !err && <p className="muted no-print">Loading photo...</p>)
         : <p className="muted no-print">No photo is attached to this bill yet.</p>}
     </div>
   );
 }
 
 /* ---------- Single bill (view / print) ---------- */
-export function BillModal({ type, bill, onClose, onChanged }: { type: 'sale' | 'purchase'; bill: SaleBill | PurchaseBill; onClose: () => void; onChanged?: () => void }) {
+export function BillModal({ type, bill, onClose, onChanged, onEdit }: { type: 'sale' | 'purchase'; bill: SaleBill | PurchaseBill; onClose: () => void; onChanged?: () => void; onEdit?: () => void }) {
   const [withProfit, setWithProfit] = useState(false);
   const [withPhoto, setWithPhoto] = useState(false);
   const sale = type === 'sale' ? (bill as SaleBill) : null;
@@ -96,8 +97,9 @@ export function BillModal({ type, bill, onClose, onChanged }: { type: 'sale' | '
       title={`${type === 'sale' ? 'Sale invoice' : 'Purchase bill'} ${bill.bill_no}`}
       onClose={onClose}
       extra={<>
+        {onEdit && <button className="btn ghost" onClick={onEdit}>Edit</button>}
         {sale && <label className="inline-check"><input type="checkbox" checked={withProfit} onChange={(e) => setWithProfit(e.target.checked)} /> Include profit on printout</label>}
-        {purchase?.has_image && <label className="inline-check"><input type="checkbox" checked={withPhoto} onChange={(e) => setWithPhoto(e.target.checked)} /> Include bill photo on printout</label>}
+        {(purchase?.has_image || sale?.has_image) && <label className="inline-check"><input type="checkbox" checked={withPhoto} onChange={(e) => setWithPhoto(e.target.checked)} /> Include bill photo on printout</label>}
       </>}
     >
       <Letterhead />
@@ -123,7 +125,8 @@ export function BillModal({ type, bill, onClose, onChanged }: { type: 'sale' | '
           {sale && withProfit && <tr><td colSpan={4}>Profit</td><td className="r">{fmt(sale.profit)}</td></tr>}
         </tfoot>
       </table>
-      {purchase && <PurchasePhoto bill={purchase} printIt={withPhoto} onChanged={onChanged} />}
+      {purchase && <BillPhoto kind="purchase" bill={purchase} printIt={withPhoto} onChanged={onChanged} />}
+      {sale && <BillPhoto kind="sale" bill={sale} printIt={withPhoto} onChanged={onChanged} />}
       {sale && <p className="doc-foot">Thank you for your business.</p>}
     </Modal>
   );
