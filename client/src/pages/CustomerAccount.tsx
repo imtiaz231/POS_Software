@@ -5,15 +5,14 @@ import { useAuth } from '../auth';
 import { Alert, Badge, fmt, fmtDate, Segmented, Stat } from '../ui';
 import ItemsEditor, { cleanItems, emptyItem, Item, itemsTotal } from '../components/ItemsEditor';
 import { ItemsList, Letterhead, Modal } from '../components/BillModal';
+import { EditLedgerDialog } from '../components/EditDialogs';
+import { reminderText, smsLink, waLink } from '../components/reminder';
 import type { Kind, LedgerEntry } from '../types';
 
 interface Detail {
   customer: { id: number; name: string; phone: string; address: string | null };
   balance: number; total_credit: number; total_paid: number; entries: LedgerEntry[];
 }
-
-// 0300... -> 92300... (WhatsApp wants the international number without "+")
-const waNumber = (p: string) => { const d = p.replace(/\D/g, ''); return d.startsWith('0') ? '92' + d.slice(1) : d; };
 
 function Details({ e }: { e: LedgerEntry }) {
   return (
@@ -39,6 +38,7 @@ export default function CustomerAccount() {
   const [err, setErr] = useState(''); const [msg, setMsg] = useState(''); const [busy, setBusy] = useState(false);
   const [editing, setEditing] = useState(false); const [ef, setEf] = useState({ name: '', phone: '', address: '' });
   const [statement, setStatement] = useState(false);
+  const [editEntry, setEditEntry] = useState<LedgerEntry | null>(null);
 
   const load = useCallback(() => api('/customers/' + id).then(setD).catch((e) => setErr(e.message)), [id]);
   useEffect(() => { load(); }, [load]);
@@ -74,7 +74,7 @@ export default function CustomerAccount() {
     run(async () => { await api('/customers/' + c.id, { method: 'DELETE' }); nav('/customers'); });
   };
 
-  const reminder = `السلام علیکم ${c.name}، یہ ${shop?.name} کی طرف سے ایک مہربان یاد دہانی ہے۔ آپ کا بقایا بیلنس ${fmt(d.balance)} ہے۔ براہِ کرم جلد از جلد ادائیگی فرما دیں۔ شکریہ۔`;
+  const reminder = reminderText(c.name, shop?.name, d.balance);
   const newestFirst = [...d.entries].reverse();
 
   return (
@@ -90,7 +90,8 @@ export default function CustomerAccount() {
         </div>
         <div className="toolbar">
           <a className="btn ghost" href={`tel:${c.phone}`}>Call</a>
-          {due && <a className="btn wa" href={`https://wa.me/${waNumber(c.phone)}?text=${encodeURIComponent(reminder)}`} target="_blank" rel="noreferrer">WhatsApp reminder</a>}
+          {due && <a className="btn wa" href={waLink(c.phone, reminder)} target="_blank" rel="noreferrer">WhatsApp reminder</a>}
+          {due && <a className="btn ghost" href={smsLink(c.phone, reminder)}>Text message (SMS)</a>}
           <button className="btn ghost" onClick={() => setStatement(true)}>View / Print statement</button>
         </div>
       </div>
@@ -148,7 +149,7 @@ export default function CustomerAccount() {
                 <td data-label="Credit given" className={'r' + (e.voided ? ' strike' : '')}>{e.type === 'credit' ? fmt(e.amount) : ''}</td>
                 <td data-label="Received" className={'r' + (e.voided ? ' strike' : ' good')}>{e.type === 'payment' ? fmt(e.amount) : ''}</td>
                 <td data-label="Balance" className="r"><b>{fmt(e.running_balance)}</b></td>
-                <td className="r">{!e.voided && <button className="btn ghost sm danger" onClick={() => voidEntry(e)}>Void</button>}</td>
+                <td className="r nowrap">{!e.voided && <><button className="btn ghost sm" onClick={() => setEditEntry(e)}>Edit</button>{' '}<button className="btn ghost sm danger" onClick={() => voidEntry(e)}>Void</button></>}</td>
               </tr>
             ))}
             {!d.entries.length && <tr><td colSpan={7} className="empty">No entries yet. Give goods on credit above to start this account.</td></tr>}
@@ -174,6 +175,8 @@ export default function CustomerAccount() {
           </div>
         )}
       </div>
+
+      {editEntry && <EditLedgerDialog entry={editEntry} onClose={() => setEditEntry(null)} onSaved={() => { setEditEntry(null); load(); }} />}
 
       {statement && (
         <Modal title={`Statement - ${c.name}`} onClose={() => setStatement(false)}>
