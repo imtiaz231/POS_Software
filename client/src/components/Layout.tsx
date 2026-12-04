@@ -3,6 +3,7 @@ import { NavLink, useLocation } from 'react-router-dom';
 import { useAuth } from '../auth';
 import { Badge } from '../ui';
 import InstallApp from './InstallApp';
+import SyncBar from './SyncBar';
 
 /* Simple outline icons for the mobile bottom bar */
 const ICONS: Record<string, React.ReactNode> = {
@@ -21,16 +22,6 @@ const Icon = ({ name }: { name: string }) => (
 type Link = [path: string, label: string, end?: boolean];
 type Tab = [path: string, label: string, icon: string, end?: boolean];
 
-function OfflineBanner() {
-  const [online, setOnline] = useState(navigator.onLine);
-  useEffect(() => {
-    const on = () => setOnline(true), off = () => setOnline(false);
-    window.addEventListener('online', on); window.addEventListener('offline', off);
-    return () => { window.removeEventListener('online', on); window.removeEventListener('offline', off); };
-  }, []);
-  return online ? null : <div className="offline-banner" role="status">You are offline. Reconnect to the internet to save or load data.</div>;
-}
-
 function Shell({ brand, miniBrand, links, tabs, top, children }: {
   brand: React.ReactNode; miniBrand: React.ReactNode; links: Link[]; tabs: Tab[]; top: React.ReactNode; children: React.ReactNode;
 }) {
@@ -48,7 +39,7 @@ function Shell({ brand, miniBrand, links, tabs, top, children }: {
         <button className="btn ghost logout" onClick={logout}>Logout</button>
       </aside>
       <div className="main">
-        <OfflineBanner />
+        <SyncBar />
         <header className="top">
           <button className="menu-btn" aria-label="Open menu" onClick={() => setOpen(true)}><Icon name="menu" /></button>
           <div className="top-brand">{miniBrand}</div>
