@@ -4,6 +4,7 @@ import { BrowserRouter } from 'react-router-dom';
 import App from './App';
 import { AuthProvider } from './auth';
 import './styles.css';
+import { startSync } from './offline/sync';
 
 createRoot(document.getElementById('root')!).render(
   <React.StrictMode>
@@ -17,3 +18,5 @@ createRoot(document.getElementById('root')!).render(
 if ('serviceWorker' in navigator && import.meta.env.PROD) {
   window.addEventListener('load', () => { navigator.serviceWorker.register('/sw.js').catch(() => {}); });
 }
+
+startSync();   // uploads changes made offline as soon as the internet is back
